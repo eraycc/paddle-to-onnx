@@ -13,7 +13,7 @@ name: Paddle2ONNX Convert & Release
 #   - dist/<name>/<name>_slim.onnx     optimized model (onnxslim)
 #   - dist/<name>/inference.yml        source model configuration (per model)
 #   - dist/conversion-report.json|.md  hashes, opset, input/output tensors
-#   - dist.zip                         the full dist directory as a zip
+#   - dist.tar.gz                      the full dist directory as a tar archive
 
 on:
   workflow_dispatch:
@@ -63,8 +63,8 @@ jobs:
 
       - name: Package dist for release
         run: |
-          zip -r dist.zip dist >/dev/null
-          ls -la dist.zip
+          tar -czf dist.tar.gz dist
+          ls -la dist.tar.gz
 
       - name: Create GitHub release
         # only on success: a failed conversion must not publish broken assets
@@ -91,6 +91,6 @@ jobs:
             --title "Paddle2ONNX converted models" \
             --notes-file release-body.md \
             --target "$GITHUB_SHA" \
-            dist.zip \
+            dist.tar.gz \
             $(cd dist && find . -type f -name '*.onnx' | sed 's|^\./|dist/|g' | sort)
           echo "published release: $TAG"

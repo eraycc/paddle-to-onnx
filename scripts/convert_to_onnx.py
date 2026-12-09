@@ -29,7 +29,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import re
 import shutil
 import subprocess
 import sys
@@ -144,12 +143,12 @@ def validate_onnx(onnx_path: Path, label: str) -> dict[str, Any]:
     for t in meta.graph.input:
         io_tensors["inputs"].append(
             f"{t.name}({t.type.tensor_type.elem_type}"
-            f"{list(t.type.tensor_type.shape.dim)})"
+            f"{list(d for d in t.type.tensor_type.shape.dim)})"
         )
     for t in meta.graph.output:
         io_tensors["outputs"].append(
             f"{t.name}({t.type.tensor_type.elem_type}"
-            f"{list(t.type.tensor_type.shape.dim)})"
+            f"{list(d for d in t.type.tensor_type.shape.dim)})"
         )
 
     session_opts = SessionOptions()

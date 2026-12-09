@@ -45,7 +45,7 @@
 | `dist/<name>/<name>_slim.onnx` | onnxslim 优化后 ONNX |
 | `dist/<name>/inference.yml` | 源模型配置（类名、输入预处理等） |
 | `dist/conversion-report.json` / `.md` | 哈希、opset、张量形状、工具版本 |
-| `dist.zip` | 全部产物的压缩包 |
+| `dist.tar.gz` | 全部产物的 tar.gz 压缩包 |
 
 ## 本地运行（可选）
 
