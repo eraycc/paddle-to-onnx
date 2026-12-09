@@ -170,9 +170,9 @@ def validate_onnx(onnx_path: Path, label: str) -> dict[str, Any]:
     meta = onnx.load(onnx_path)
     opset = {
         domain: version
-        for (domain, version) in (op.imports for op in meta.opset_import)
+        for (domain, version) in meta.opset_import
         if domain in ("", "ai.onnx")
-    } or {"": max(o.version for o in meta.opset_import)}
+    } or {"": max(v for (_, v) in meta.opset_import)}
 
     io_tensors: dict[str, list[str]] = {"inputs": [], "outputs": []}
     for t in meta.graph.input:
