@@ -75,7 +75,11 @@ def find_model_folder_in_tar(tar_path: Path) -> Path:
         shutil.rmtree(extract_root)
     extract_root.mkdir(parents=True)
     with tarfile.open(tar_path, "r:*") as tf:
-        tf.extractall(extract_root, filter="data")
+        # `filter="data"` exists on Python >= 3.12; fall back gracefully.
+        try:
+            tf.extractall(extract_root, filter="data")
+        except TypeError:
+            tf.extractall(extract_root)
 
     json_files = sorted(extract_root.rglob("inference.json"))
     if not json_files:
@@ -86,19 +90,12 @@ def find_model_folder_in_tar(tar_path: Path) -> Path:
 
 
 def find_paddle2onnx_cli() -> str:
-    """Locate the paddle2onnx executable on PATH or in the venv Scripts/bin dir.
-
-    paddle2onnx 2.1.0 does not ship a ``__main__.py``, so ``python -m
-    paddle2onnx`` fails with "No module named paddle2onnx.__main__".
-    The CLI is exposed as a console script instead.
-    """
-    # 1) venv Scripts (Windows) / bin (POSIX) next to the current interpreter
+    """Locate the paddle2onnx executable on PATH or next to the interpreter."""
     scripts_dir = Path(sys.executable).resolve().parent
     for name in ("paddle2onnx.exe", "paddle2onnx"):
         candidate = scripts_dir / name
         if candidate.exists():
             return str(candidate)
-    # 2) PATH lookup
     from shutil import which
     found = which("paddle2onnx")
     if found:
@@ -110,17 +107,8 @@ def find_paddle2onnx_cli() -> str:
 
 
 def convert_paddle_to_onnx(model_dir: Path, onnx_path: Path, opset_version: int) -> None:
-    """Run paddle2onnx CLI on a PaddlePaddle inference model directory.
-
-    paddle2onnx 2.1.0 internally calls ``os.mkdir(os.path.dirname(save_file))``
-    (single-level, non-recursive). If the parent directory of ``save_file``
-    does not exist, it raises ``FileNotFoundError``. Create the full parent
-    tree beforehand.
-    """
+    """Run paddle2onnx CLI on a PaddlePaddle inference model directory."""
     cli = find_paddle2onnx_cli()
-    # Resolve to absolute path: subprocess.run(cwd=model_dir) changes the
-    # child's working directory, so relative paths would be resolved
-    # against model_dir instead of the repo root.
     model_dir = model_dir.resolve()
     onnx_path = onnx_path.resolve()
     onnx_path.parent.mkdir(parents=True, exist_ok=True)
@@ -128,22 +116,14 @@ def convert_paddle_to_onnx(model_dir: Path, onnx_path: Path, opset_version: int)
     params_filename = (model_dir / "inference.pdiparams").name
     cmd = [
         cli,
-        "--model_dir",
-        str(model_dir),
-        "--model_filename",
-        model_filename,
-        "--params_filename",
-        params_filename,
-        "--save_file",
-        str(onnx_path),
-        "--opset_version",
-        str(opset_version),
-        "--enable_auto_update_opset",
-        "True",
-        "--enable_onnx_checker",
-        "True",
-        "--optimize_tool",
-        "onnxoptimizer",
+        "--model_dir", str(model_dir),
+        "--model_filename", model_filename,
+        "--params_filename", params_filename,
+        "--save_file", str(onnx_path),
+        "--opset_version", str(opset_version),
+        "--enable_auto_update_opset", "True",
+        "--enable_onnx_checker", "True",
+        "--optimize_tool", "onnxoptimizer",
     ]
     log(f"running: {' '.join(cmd)}")
     proc = subprocess.run(cmd, cwd=model_dir, capture_output=True, text=True)
@@ -161,6 +141,23 @@ def convert_paddle_to_onnx(model_dir: Path, onnx_path: Path, opset_version: int)
         raise FileNotFoundError(f"paddle2onnx produced no output at {onnx_path}")
 
 
+def _tensor_shape_dims(tensor) -> list[str]:
+    """Return a human-readable list of dims for an ONNX ValueInfoProto tensor."""
+    dims: list[str] = []
+    try:
+        shape = tensor.type.tensor_type.shape
+    except Exception:
+        return dims
+    for d in shape.dim:
+        if d.HasField("dim_value"):
+            dims.append(str(d.dim_value))
+        elif d.HasField("dim_param") and d.dim_param:
+            dims.append(d.dim_param)
+        else:
+            dims.append("?")
+    return dims
+
+
 def validate_onnx(onnx_path: Path, label: str) -> dict[str, Any]:
     """Check an ONNX file and collect graph metadata."""
     import onnx
@@ -168,27 +165,35 @@ def validate_onnx(onnx_path: Path, label: str) -> dict[str, Any]:
 
     onnx.checker.check_model(onnx_path, full_check=True)
     meta = onnx.load(onnx_path)
-    opset = {
-        domain: version
-        for (domain, version) in meta.opset_import
-        if domain in ("", "ai.onnx")
-    } or {"": max(v for (_, v) in meta.opset_import)}
+
+    # --- FIX: opset_import is a list of OperatorSetIdProto objects. ---
+    opset: dict[str, int] = {}
+    max_version = 0
+    for op in meta.opset_import:
+        domain = op.domain  # "" for the default ONNX domain
+        version = int(op.version)
+        if domain in ("", "ai.onnx"):
+            opset[domain] = version
+        if version > max_version:
+            max_version = version
+    if not opset:
+        opset = {"": max_version}
 
     io_tensors: dict[str, list[str]] = {"inputs": [], "outputs": []}
     for t in meta.graph.input:
         io_tensors["inputs"].append(
-            f"{t.name}({t.type.tensor_type.elem_type}"
-            f"{list(d for d in t.type.tensor_type.shape.dim)})"
+            f"{t.name}(elem_type={t.type.tensor_type.elem_type},dims={_tensor_shape_dims(t)})"
         )
     for t in meta.graph.output:
         io_tensors["outputs"].append(
-            f"{t.name}({t.type.tensor_type.elem_type}"
-            f"{list(d for d in t.type.tensor_type.shape.dim)})"
+            f"{t.name}(elem_type={t.type.tensor_type.elem_type},dims={_tensor_shape_dims(t)})"
         )
 
     session_opts = SessionOptions()
     session_opts.log_severity_level = 3  # errors only
-    session = InferenceSession(str(onnx_path), session_opts, providers=["CPUExecutionProvider"])
+    session = InferenceSession(
+        str(onnx_path), session_opts, providers=["CPUExecutionProvider"]
+    )
     provider = session.get_providers()
 
     return {
@@ -206,7 +211,13 @@ def validate_onnx(onnx_path: Path, label: str) -> dict[str, Any]:
 
 def run_onnxslim(onnx_path: Path, slim_path: Path) -> None:
     """Run onnxslim to produce an optimized ONNX model."""
-    cmd = [sys.executable, "-m", "onnxslim", str(onnx_path), str(slim_path)]
+    # Prefer the console script if present; fall back to `python -m onnxslim`.
+    from shutil import which
+    cli = which("onnxslim")
+    if cli:
+        cmd = [cli, str(onnx_path), str(slim_path)]
+    else:
+        cmd = [sys.executable, "-m", "onnxslim", str(onnx_path), str(slim_path)]
     log(f"running: {' '.join(cmd)}")
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.stdout:
@@ -219,33 +230,48 @@ def run_onnxslim(onnx_path: Path, slim_path: Path) -> None:
         raise FileNotFoundError(f"onnxslim produced no output at {slim_path}")
 
 
-def smoke_test(onnx_path: Path) -> dict[str, Any]:
-    """Run a dummy inference; returns diagnostic info, never raises.
+def _resolve_feed_shape(shape: list[Any], rank: int) -> list[int]:
+    """Pick a concrete input shape for the smoke test.
 
-    Some detectors export their input with an undefined batch dimension
-    (shape ``[-1, ...]``) or expect preprocessing (letterbox resize) that
-    cannot be reproduced with a random feed. A failure here is therefore
-    *informational*: it tells the runtime team which input layout to wire
-    up, and does not block the release.
+    If every dim is a known positive int, use it as-is. Otherwise fall back
+    to a common detector layout based on the rank, substituting concrete
+    numbers wherever the dim is dynamic.
     """
+    defaults_by_rank: dict[int, list[int]] = {
+        4: [1, 3, 640, 640],
+        3: [3, 640, 640],
+        2: [1, 256],
+        1: [1],
+    }
+    fallback = defaults_by_rank.get(rank, [1] * max(rank, 1))
+
+    if shape and all(isinstance(s, int) and s > 0 for s in shape):
+        return list(shape)
+
+    dims: list[int] = []
+    for i, s in enumerate(shape):
+        if isinstance(s, int) and s > 0:
+            dims.append(s)
+        else:
+            dims.append(fallback[i] if i < len(fallback) else 1)
+    if not dims:
+        dims = fallback
+    return dims
+
+
+def smoke_test(onnx_path: Path) -> dict[str, Any]:
+    """Run a dummy inference; returns diagnostic info, never raises."""
     result: dict[str, Any] = {"ok": False, "detail": ""}
     try:
         import numpy as np
-        from onnx import TensorProto
         from onnxruntime import InferenceSession
 
         session = InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
         feeds = {}
         for inp in session.get_inputs():
-            shape = inp.shape
-            if shape and all(isinstance(s, int) and s > 0 for s in shape):
-                dims = shape
-            else:
-                dims = [3, 640, 640]  # common detector input
-                if len(shape) == 4:
-                    dims = [1, 3, 640, 640]
-                elif len(shape) == 3:
-                    dims = [3, 640, 640]
+            shape = list(inp.shape or [])
+            dims = _resolve_feed_shape(shape, len(shape))
+            # ONNX Runtime reports string / non-float inputs rarely; default float32.
             feeds[inp.name] = np.random.rand(*dims).astype(np.float32)
         outputs = session.run(None, feeds)
         result["ok"] = True
@@ -315,13 +341,13 @@ def process_model(
     if run_smoke_test:
         for label, artifact in (("converted", converted), ("slim", slimmed)):
             entry[label + "_smoke_test"] = smoke_test(artifact)
+            st = entry[label + "_smoke_test"]
             log(
                 f"smoke test ({label}): "
-                f"{'ok' if entry[label + '_smoke_test']['ok'] else 'SKIPPED/UNDEFINED-INPUT'} "
-                f"- {entry[label + '_smoke_test']['detail'][:200]}"
+                f"{'ok' if st['ok'] else 'SKIPPED/UNDEFINED-INPUT'} "
+                f"- {st['detail'][:200]}"
             )
 
-    # Keep the source inference.yml alongside for the runtime team.
     yml = model_dir / "inference.yml"
     if yml.exists():
         shutil.copy2(yml, dist_dir / name / "inference.yml")
