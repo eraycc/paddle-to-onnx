@@ -94,5 +94,5 @@ jobs:
             --notes-file release-body.md \
             --target "$GITHUB_SHA" \
             dist.tar.gz \
-            $(cd dist && find . -type f -name '*.onnx' | sed 's|^\./|dist/|g' | sort)
+            $(cd dist && find . -type f \( -name '*.onnx' -o -name '*.yml' \) | sed 's|^\./|dist/|g' | sort)
           echo "published release: $TAG"
