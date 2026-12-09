@@ -110,8 +110,15 @@ def find_paddle2onnx_cli() -> str:
 
 
 def convert_paddle_to_onnx(model_dir: Path, onnx_path: Path, opset_version: int) -> None:
-    """Run paddle2onnx CLI on a PaddlePaddle inference model directory."""
+    """Run paddle2onnx CLI on a PaddlePaddle inference model directory.
+
+    paddle2onnx 2.1.0 internally calls ``os.mkdir(os.path.dirname(save_file))``
+    (single-level, non-recursive). If the parent directory of ``save_file``
+    does not exist, it raises ``FileNotFoundError``. Create the full parent
+    tree beforehand.
+    """
     cli = find_paddle2onnx_cli()
+    onnx_path.parent.mkdir(parents=True, exist_ok=True)
     model_filename = (model_dir / "inference.json").name
     params_filename = (model_dir / "inference.pdiparams").name
     cmd = [
