@@ -85,14 +85,37 @@ def find_model_folder_in_tar(tar_path: Path) -> Path:
     return json_files[0].parent
 
 
+def find_paddle2onnx_cli() -> str:
+    """Locate the paddle2onnx executable on PATH or in the venv Scripts/bin dir.
+
+    paddle2onnx 2.1.0 does not ship a ``__main__.py``, so ``python -m
+    paddle2onnx`` fails with "No module named paddle2onnx.__main__".
+    The CLI is exposed as a console script instead.
+    """
+    # 1) venv Scripts (Windows) / bin (POSIX) next to the current interpreter
+    scripts_dir = Path(sys.executable).resolve().parent
+    for name in ("paddle2onnx.exe", "paddle2onnx"):
+        candidate = scripts_dir / name
+        if candidate.exists():
+            return str(candidate)
+    # 2) PATH lookup
+    from shutil import which
+    found = which("paddle2onnx")
+    if found:
+        return found
+    raise FileNotFoundError(
+        "paddle2onnx executable not found next to the Python interpreter "
+        f"({scripts_dir}) or on PATH. Install it with: pip install paddle2onnx==2.1.0"
+    )
+
+
 def convert_paddle_to_onnx(model_dir: Path, onnx_path: Path, opset_version: int) -> None:
     """Run paddle2onnx CLI on a PaddlePaddle inference model directory."""
+    cli = find_paddle2onnx_cli()
     model_filename = (model_dir / "inference.json").name
     params_filename = (model_dir / "inference.pdiparams").name
     cmd = [
-        sys.executable,
-        "-m",
-        "paddle2onnx",
+        cli,
         "--model_dir",
         str(model_dir),
         "--model_filename",
