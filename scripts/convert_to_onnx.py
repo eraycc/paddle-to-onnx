@@ -118,6 +118,10 @@ def convert_paddle_to_onnx(model_dir: Path, onnx_path: Path, opset_version: int)
     tree beforehand.
     """
     cli = find_paddle2onnx_cli()
+    # Resolve to absolute path: subprocess.run(cwd=model_dir) changes the
+    # child's working directory, so a relative --save_file would be resolved
+    # against model_dir, not the repo root where dist/ lives.
+    onnx_path = onnx_path.resolve()
     onnx_path.parent.mkdir(parents=True, exist_ok=True)
     model_filename = (model_dir / "inference.json").name
     params_filename = (model_dir / "inference.pdiparams").name
