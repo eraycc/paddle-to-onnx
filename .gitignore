@@ -1,0 +1,14 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# 转换产物（由 GitHub Actions 生成并发布到 release，不进仓库）
+dist/
+dist.zip
+release-body.md
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store

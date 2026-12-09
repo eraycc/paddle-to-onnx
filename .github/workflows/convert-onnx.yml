@@ -1,0 +1,96 @@
+name: Paddle2ONNX Convert & Release
+
+# Converts the PaddlePaddle inference tarballs in /Paddle2ONNX into optimized
+# ONNX models and publishes them as a GitHub release.
+#
+# Trigger:
+#   - manually from the Actions page (workflow_dispatch), or
+#   - when the model tarballs under /Paddle2ONNX change.
+#
+# Release tag: onnx-<UTC timestamp>-<short-sha>
+# The release contains:
+#   - dist/<name>/<name>.onnx          converted model (paddle2onnx + onnxoptimizer)
+#   - dist/<name>/<name>_slim.onnx     optimized model (onnxslim)
+#   - dist/<name>/inference.yml        source model configuration (per model)
+#   - dist/conversion-report.json|.md  hashes, opset, input/output tensors
+#   - dist.zip                         the full dist directory as a zip
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "Paddle2ONNX/**"
+
+permissions:
+  contents: write
+
+jobs:
+  convert-and-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          python -m pip freeze
+
+      - name: Convert Paddle models to ONNX and optimize
+        run: |
+          python scripts/convert_to_onnx.py \
+            --model-source Paddle2ONNX \
+            --output-dir dist \
+            --opset 15
+
+      - name: Show conversion report
+        if: always()
+        run: |
+          echo "================ conversion-report.md ================"
+          cat dist/conversion-report.md || true
+          echo "======================================================="
+          echo "================ dist tree ================"
+          find dist -type f -printf '%10s  %p\n' | sort -k2 || true
+
+      - name: Package dist for release
+        run: |
+          zip -r dist.zip dist >/dev/null
+          ls -la dist.zip
+
+      - name: Create GitHub release
+        # only on success: a failed conversion must not publish broken assets
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="onnx-$(date -u +%Y%m%d%H%M%S)-${GITHUB_SHA::7}"
+          {
+            echo "## Paddle2ONNX conversion results"
+            echo
+            echo "- paddle2onnx: $(python -c 'import paddle2onnx; print(paddle2onnx.__version__)' 2>/dev/null || echo n/a)"
+            echo "- paddle: $(python -c 'import paddle; print(paddle.__version__)' 2>/dev/null || echo n/a)"
+            echo "- onnxslim: $(python -c 'import onnxslim; print(onnxslim.__version__)' 2>/dev/null || echo n/a)"
+            echo "- onnx: $(python -c 'import onnx; print(onnx.__version__)' 2>/dev/null || echo n/a)"
+            echo
+            echo "Per-model hashes, opset and tensor shapes:"
+            echo
+            cat dist/conversion-report.md
+          } > release-body.md
+          cat release-body.md
+          # shellcheck disable=SC2046
+          gh release create "$TAG" \
+            --title "Paddle2ONNX converted models" \
+            --notes-file release-body.md \
+            --target "$GITHUB_SHA" \
+            dist.zip \
+            $(cd dist && find . -type f -name '*.onnx' | sed 's|^\./|dist/|g' | sort)
+          echo "published release: $TAG"
