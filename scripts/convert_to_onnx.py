@@ -350,7 +350,7 @@ def process_model(
 
     yml = model_dir / "inference.yml"
     if yml.exists():
-        shutil.copy2(yml, dist_dir / name / "inference.yml")
+        shutil.copy2(yml, dist_dir / name / f"{name}.inference.yml")
 
     return entry
 
