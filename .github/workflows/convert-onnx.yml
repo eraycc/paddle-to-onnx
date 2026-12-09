@@ -20,6 +20,8 @@ on:
   push:
     paths:
       - "Paddle2ONNX/**"
+      - "scripts/**"
+      - "requirements.txt"
 
 permissions:
   contents: write
